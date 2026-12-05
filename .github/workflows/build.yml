@@ -9,6 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Tulis semua source mod
+        working-directory: ${{ github.workspace }}
         run: |
           mkdir -p src/client/java/com/vizko/ssao
           mkdir -p src/main/resources
@@ -181,10 +182,6 @@ jobs:
               fragColor = vec4(c.rgb * mix(1.0, ao, 0.8), c.a);
           }
           EOF
-
-      - uses: actions/checkout@v4
-        with:
-          clean: false
 
       - uses: actions/setup-java@v4
         with:
