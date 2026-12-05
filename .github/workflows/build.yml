@@ -1,0 +1,204 @@
+name: Build Vizko SSAO
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tulis semua source mod
+        run: |
+          mkdir -p src/client/java/com/vizko/ssao
+          mkdir -p src/main/resources
+          mkdir -p src/client/resources/assets/vizko-ssao/post_effect
+          mkdir -p src/client/resources/assets/vizko-ssao/shaders/post
+
+          cat > settings.gradle << 'EOF'
+          pluginManagement {
+              repositories {
+                  maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }
+                  gradlePluginPortal()
+              }
+          }
+          rootProject.name = 'vizko-ssao'
+          EOF
+
+          cat > gradle.properties << 'EOF'
+          org.gradle.jvmargs=-Xmx2G
+          minecraft_version=1.21.10
+          yarn_mappings=1.21.10+build.1:v2
+          loader_version=0.18.4
+          fabric_version=0.138.0+1.21.10
+          mod_version=1.0.0
+          maven_group=com.vizko
+          archives_base_name=vizko-ssao
+          EOF
+
+          cat > build.gradle << 'EOF'
+          plugins {
+              id 'fabric-loom' version '1.10-SNAPSHOT'
+          }
+
+          version = project.mod_version
+          group = project.maven_group
+          base { archivesName = project.archives_base_name }
+
+          dependencies {
+              minecraft "com.mojang:minecraft:${project.minecraft_version}"
+              mappings "net.fabricmc:yarn:${project.yarn_mappings}"
+              modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+              modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+          }
+
+          processResources {
+              inputs.property "version", project.version
+              filesMatching("fabric.mod.json") {
+                  expand "version": project.version
+              }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              options.release = 21
+          }
+          EOF
+
+          cat > src/main/resources/fabric.mod.json << 'EOF'
+          {
+            "schemaVersion": 1,
+            "id": "vizko-ssao",
+            "version": "${version}",
+            "name": "Vizko SSAO",
+            "description": "SSAO sederhana: bayangan gelap di sudut dan celah.",
+            "authors": ["Vizko Vico"],
+            "license": "MIT",
+            "environment": "client",
+            "entrypoints": {
+              "client": ["com.vizko.ssao.VizkoSsaoClient"]
+            },
+            "depends": {
+              "fabricloader": ">=0.18.4",
+              "minecraft": "1.21.10",
+              "java": ">=21",
+              "fabric-api": "*"
+            }
+          }
+          EOF
+
+          cat > src/client/java/com/vizko/ssao/VizkoSsaoClient.java << 'EOF'
+          package com.vizko.ssao;
+
+          import net.fabricmc.api.ClientModInitializer;
+
+          // Hook ke GameRenderer belum diverifikasi untuk mapping 1.21.10.
+          // Kalau efek tidak muncul, bagian ini yang perlu dicek.
+          public class VizkoSsaoClient implements ClientModInitializer {
+              @Override
+              public void onInitializeClient() {
+                  // placeholder: registrasi pass SSAO
+              }
+          }
+          EOF
+
+          cat > src/client/resources/assets/vizko-ssao/post_effect/ssao.json << 'EOF'
+          {
+            "targets": { "ao": {} },
+            "passes": [
+              {
+                "program": "vizko-ssao:post/ssao",
+                "inputs": [ { "sampler_name": "In", "target": "minecraft:main" } ],
+                "output": "ao"
+              },
+              {
+                "program": "vizko-ssao:post/ssao_blend",
+                "inputs": [
+                  { "sampler_name": "In", "target": "minecraft:main" },
+                  { "sampler_name": "AO", "target": "ao" }
+                ],
+                "output": "minecraft:main"
+              }
+            ]
+          }
+          EOF
+
+          cat > src/client/resources/assets/vizko-ssao/shaders/post/ssao.json << 'EOF'
+          {
+            "vertex": "minecraft:post/fullscreen_quad",
+            "fragment": "vizko-ssao:post/ssao",
+            "attributes": ["Position"],
+            "samplers": [ { "name": "In" } ],
+            "uniforms": [ { "name": "OutSize", "type": "float", "count": 2, "values": [1.0, 1.0] } ]
+          }
+          EOF
+
+          cat > src/client/resources/assets/vizko-ssao/shaders/post/ssao_blend.json << 'EOF'
+          {
+            "vertex": "minecraft:post/fullscreen_quad",
+            "fragment": "vizko-ssao:post/ssao_blend",
+            "attributes": ["Position"],
+            "samplers": [ { "name": "In" }, { "name": "AO" } ],
+            "uniforms": []
+          }
+          EOF
+
+          cat > src/client/resources/assets/vizko-ssao/shaders/post/ssao.fsh << 'EOF'
+          #version 150
+
+          uniform sampler2D In;
+          uniform vec2 OutSize;
+          in vec2 texCoord;
+          out vec4 fragColor;
+
+          float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+
+          void main() {
+              vec2 texel = 1.0 / OutSize;
+              float centerLum = dot(texture(In, texCoord).rgb, vec3(0.299, 0.587, 0.114));
+              float occ = 0.0;
+              for (int i = 0; i < 8; i++) {
+                  float a = float(i) * 0.785398 + hash(gl_FragCoord.xy) * 6.2831;
+                  vec2 off = vec2(cos(a), sin(a)) * 4.0 * texel;
+                  float l = dot(texture(In, texCoord + off).rgb, vec3(0.299, 0.587, 0.114));
+                  occ += max(0.0, centerLum - l) * 2.0;
+              }
+              float ao = clamp(1.0 - occ / 8.0, 0.0, 1.0);
+              fragColor = vec4(ao, ao, ao, 1.0);
+          }
+          EOF
+
+          cat > src/client/resources/assets/vizko-ssao/shaders/post/ssao_blend.fsh << 'EOF'
+          #version 150
+
+          uniform sampler2D In;
+          uniform sampler2D AO;
+          in vec2 texCoord;
+          out vec4 fragColor;
+
+          void main() {
+              vec4 c = texture(In, texCoord);
+              float ao = texture(AO, texCoord).r;
+              fragColor = vec4(c.rgb * mix(1.0, ao, 0.8), c.a);
+          }
+          EOF
+
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.14
+
+      - name: Build jar
+        run: gradle build --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vizko-ssao
+          path: build/libs/*.jar
